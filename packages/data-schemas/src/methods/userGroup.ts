@@ -8,7 +8,7 @@ import type {
   UpdateWithAggregationPipeline,
 } from 'mongoose';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
-import type { CacheStore, IGroup, IRole, IUser } from '~/types';
+import type { CacheStore, GroupVisibility, IGroup, IRole, IUser } from '~/types';
 import {
   scoreSearchMatch,
   mergeSearchResults,
@@ -42,6 +42,11 @@ const GROUP_LOCK_POLL_MS = 50;
 const INVALIDATION_CLEAR_THRESHOLD = 1000;
 /** Fallback delay for the second invalidation pass when the store sets none. */
 const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
+
+/** Groups the people picker may offer. An unset or `null` setting follows the fallback. */
+const visibleGroupFilter = ({ fallback }: GroupVisibility): QueryFilter<IGroup> => ({
+  visibleInPeoplePicker: fallback ? { $ne: false } : true,
+});
 
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
@@ -136,7 +141,12 @@ export function createUserGroupMethods(
     source?: 'entra' | 'local' | null,
     limit?: number,
     session?: ClientSession,
+    visibility?: GroupVisibility,
   ) => Promise<IGroup[]>;
+  findVisibleGroupSourceIds: (
+    idsOnTheSource: string[],
+    visibility: GroupVisibility,
+  ) => Promise<Set<string>>;
   invalidatePrincipalMemberships: (memberIds: string[], tenantId?: string) => Promise<void>;
   createGroup: (groupData: Partial<IGroup>, session?: ClientSession) => Promise<IGroup>;
   upsertGroupByExternalId: (
@@ -163,7 +173,9 @@ export function createUserGroupMethods(
   /** Sets scalar fields and reports atomically whether any value actually changed. */
   updateGroupFieldsTracked: (
     groupId: string | Types.ObjectId,
-    data: Partial<Pick<IGroup, 'name' | 'description' | 'email' | 'avatar'>>,
+    data: Partial<
+      Pick<IGroup, 'name' | 'description' | 'email' | 'avatar' | 'visibleInPeoplePicker'>
+    >,
   ) => Promise<{ group: IGroup; changed: boolean; changedFields: string[] } | null>;
   updateGroupById: (
     groupId: string | Types.ObjectId,
@@ -188,6 +200,7 @@ export function createUserGroupMethods(
     limitPerType?: number,
     typeFilter?: Array<PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE> | null,
     session?: ClientSession,
+    visibility?: GroupVisibility,
   ) => Promise<TPrincipalSearchResult[]>;
   calculateRelevanceScore: (item: TPrincipalSearchResult, searchPattern: string) => number;
   sortPrincipalsByRelevance: <
@@ -567,6 +580,7 @@ export function createUserGroupMethods(
    * @param source - Optional source filter ('entra', 'local', or null for all)
    * @param limit - Maximum number of results to return
    * @param session - Optional MongoDB session for transactions
+   * @param visibility - Limits the search to groups the people picker may offer; omit for all groups
    * @returns Array of matching groups
    */
   async function findGroupsByNamePattern(
@@ -574,14 +588,19 @@ export function createUserGroupMethods(
     source: 'entra' | 'local' | null = null,
     limit: number = 20,
     session?: ClientSession,
+    visibility?: GroupVisibility,
   ): Promise<IGroup[]> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const filter = buildGroupSearchFilter(namePattern);
     if (!filter) {
       return [];
     }
+    const scope = {
+      ...(source ? { source } : {}),
+      ...(visibility ? visibleGroupFilter(visibility) : {}),
+    };
     const find = (query: Record<string, unknown>) => {
-      const cursor = Group.find(source ? { ...query, source } : query).limit(limit);
+      const cursor = Group.find({ ...query, ...scope }).limit(limit);
       if (session) {
         cursor.session(session);
       }
@@ -595,6 +614,30 @@ export function createUserGroupMethods(
       find(filter),
     ]);
     return mergeSearchResults(exact, matches).slice(0, limit);
+  }
+
+  /**
+   * The external IDs among `idsOnTheSource` that the people picker may offer. An Entra group with
+   * no local document has no setting of its own, so it follows the fallback.
+   */
+  async function findVisibleGroupSourceIds(
+    idsOnTheSource: string[],
+    visibility: GroupVisibility,
+  ): Promise<Set<string>> {
+    if (idsOnTheSource.length === 0) {
+      return new Set();
+    }
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const groups = await Group.find(
+      {
+        idOnTheSource: { $in: idsOnTheSource },
+        source: 'entra',
+        visibleInPeoplePicker: !visibility.fallback,
+      },
+      { idOnTheSource: 1, _id: 0 },
+    ).lean<Pick<IGroup, 'idOnTheSource'>[]>();
+    const exceptions = new Set(groups.map((group) => group.idOnTheSource));
+    return new Set(idsOnTheSource.filter((id) => exceptions.has(id) !== visibility.fallback));
   }
 
   /**
@@ -959,6 +1002,7 @@ export function createUserGroupMethods(
    * @param limitPerType - Maximum number of results to return
    * @param typeFilter - Optional array of types to filter by, or null for all types
    * @param session - Optional MongoDB session for transactions
+   * @param visibility - Limits group results to those the people picker may offer; omit for all groups
    * @returns Array of principals in TPrincipalSearchResult format
    */
   async function searchPrincipals(
@@ -966,6 +1010,7 @@ export function createUserGroupMethods(
     limitPerType: number = 10,
     typeFilter: Array<PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE> | null = null,
     session?: ClientSession,
+    visibility?: GroupVisibility,
   ): Promise<TPrincipalSearchResult[]> {
     if (!searchPattern || searchPattern.trim().length === 0) {
       return [];
@@ -1014,8 +1059,8 @@ export function createUserGroupMethods(
 
     if (!typeFilter || typeFilter.includes(PrincipalType.GROUP)) {
       promises.push(
-        findGroupsByNamePattern(trimmedPattern, null, limitPerType, session).then((groups) =>
-          groups.map(transformGroupToTPrincipalSearchResult),
+        findGroupsByNamePattern(trimmedPattern, null, limitPerType, session, visibility).then(
+          (groups) => groups.map(transformGroupToTPrincipalSearchResult),
         ),
       );
     } else {
@@ -1161,7 +1206,9 @@ export function createUserGroupMethods(
    */
   async function updateGroupFieldsTracked(
     groupId: string | Types.ObjectId,
-    data: Partial<Pick<IGroup, 'name' | 'description' | 'email' | 'avatar'>>,
+    data: Partial<
+      Pick<IGroup, 'name' | 'description' | 'email' | 'avatar' | 'visibleInPeoplePicker'>
+    >,
   ): Promise<{ group: IGroup; changed: boolean; changedFields: string[] } | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const entries = Object.entries(data);
@@ -1183,7 +1230,10 @@ export function createUserGroupMethods(
       return unchanged();
     }
     const changedFields = entries
-      .filter(([key, value]) => (previous as unknown as Record<string, unknown>)[key] !== value)
+      .filter(
+        ([key, value]) =>
+          ((previous as unknown as Record<string, unknown>)[key] ?? null) !== (value ?? null),
+      )
       .map(([key]) => key);
     const group = (await Group.findById(groupId).lean<IGroup>()) ?? previous;
     return { group, changed: true, changedFields };
@@ -1367,6 +1417,7 @@ export function createUserGroupMethods(
     findGroupByExternalId,
     findGroupsByExternalIds,
     findGroupsByNamePattern,
+    findVisibleGroupSourceIds,
     createGroup,
     upsertGroupByExternalId,
     addUserToGroup,

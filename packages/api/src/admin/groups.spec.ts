@@ -66,6 +66,7 @@ describe('createAdminGroupsHandlers', () => {
     return {
       listGroups: jest.fn().mockResolvedValue([]),
       countGroups: jest.fn().mockResolvedValue(0),
+      getAppConfig: jest.fn().mockResolvedValue({}),
       findGroupById: jest.fn().mockResolvedValue(null),
       createGroup: jest.fn().mockResolvedValue(mockGroup()),
       updateGroupFieldsTracked: jest
@@ -101,7 +102,28 @@ describe('createAdminGroupsHandlers', () => {
       await handlers.listGroups(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ groups, total: 1, limit: 50, offset: 0 });
+      expect(json).toHaveBeenCalledWith({
+        groups,
+        total: 1,
+        limit: 50,
+        offset: 0,
+        groupsVisibleByDefault: true,
+      });
+    });
+
+    it("reports the default visibility of the tenant's base config", async () => {
+      const deps = createDeps({
+        getAppConfig: jest.fn().mockResolvedValue({
+          interfaceConfig: { peoplePicker: { groupsVisibleByDefault: false } },
+        }),
+      });
+      const { req, res, json } = createReqRes();
+      Object.assign(req, { user: { tenantId: 'tenant-1' } });
+
+      await createAdminGroupsHandlers(deps).listGroups(req, res);
+
+      expect(deps.getAppConfig).toHaveBeenCalledWith({ tenantId: 'tenant-1' });
+      expect(json).toHaveBeenCalledWith(expect.objectContaining({ groupsVisibleByDefault: false }));
     });
 
     it('passes source and search filters with pagination', async () => {
@@ -493,6 +515,69 @@ describe('createAdminGroupsHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to create group' });
+    });
+  });
+
+  describe('people picker visibility', () => {
+    it.each([true, false, null])('updates the setting to %s', async (visibleInPeoplePicker) => {
+      const group = mockGroup({ visibleInPeoplePicker });
+      const deps = createDeps({
+        updateGroupFieldsTracked: jest
+          .fn()
+          .mockResolvedValue({ group, changed: true, changedFields: ['visibleInPeoplePicker'] }),
+      });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validId },
+        body: { visibleInPeoplePicker },
+      });
+
+      await createAdminGroupsHandlers(deps).updateGroup(req, res);
+
+      expect(deps.updateGroupFieldsTracked).toHaveBeenCalledWith(validId, {
+        visibleInPeoplePicker,
+      });
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ group });
+    });
+
+    it.each(['false', 0, {}])('rejects the update value %j', async (visibleInPeoplePicker) => {
+      const deps = createDeps();
+      const { req, res, status, json } = createReqRes({
+        params: { id: validId },
+        body: { visibleInPeoplePicker },
+      });
+
+      await createAdminGroupsHandlers(deps).updateGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: 'visibleInPeoplePicker must be a boolean or null',
+      });
+      expect(deps.updateGroupFieldsTracked).not.toHaveBeenCalled();
+    });
+
+    it('creates a group with the setting', async () => {
+      const deps = createDeps();
+      const { req, res, status } = createReqRes({
+        body: { name: 'Ops', visibleInPeoplePicker: false },
+      });
+
+      await createAdminGroupsHandlers(deps).createGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(201);
+      expect(deps.createGroup).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Ops', visibleInPeoplePicker: false }),
+      );
+    });
+
+    it.each(['true', null])('rejects the create value %j', async (visibleInPeoplePicker) => {
+      const deps = createDeps();
+      const { req, res, status } = createReqRes({ body: { name: 'Ops', visibleInPeoplePicker } });
+
+      await createAdminGroupsHandlers(deps).createGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.createGroup).not.toHaveBeenCalled();
     });
   });
 

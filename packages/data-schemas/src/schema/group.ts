@@ -29,6 +29,11 @@ const groupSchema: Schema<IGroup> = new Schema<IGroup>(
         required: false,
       },
     ],
+    /** Unset follows `interface.peoplePicker.groupsVisibleByDefault`, so it has no default here. */
+    visibleInPeoplePicker: {
+      type: Boolean,
+      required: false,
+    },
     source: {
       type: String,
       enum: ['local', 'entra'],

@@ -1546,6 +1546,8 @@ export type AdminGroup = {
   memberCount: number;
   topMembers: { name: string }[];
   isActive: boolean;
+  /** Unset or `null` follows `interface.peoplePicker.groupsVisibleByDefault`. */
+  visibleInPeoplePicker?: boolean | null;
 };
 
 /** Member entry as returned by the admin API for group/role membership lists. */

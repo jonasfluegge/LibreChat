@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import { Permissions, SystemRoles, PrincipalType, PermissionTypes } from 'librechat-data-provider';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
 import type { Response } from 'express';
@@ -246,6 +246,10 @@ describe('createPrincipalSearch', () => {
     authorization = 'Bearer token',
     localResults = [],
     entraResults = [],
+    role = SystemRoles.USER,
+    canReadGroups = false,
+    visibleIds = [],
+    groupsVisibleByDefault,
   }: {
     query?: Query;
     types?: SearchablePrincipalType[];
@@ -253,6 +257,10 @@ describe('createPrincipalSearch', () => {
     authorization?: string;
     localResults?: TPrincipalSearchResult[];
     entraResults?: TPrincipalSearchResult[];
+    role?: string;
+    canReadGroups?: boolean;
+    visibleIds?: string[];
+    groupsVisibleByDefault?: boolean;
   }) => {
     const deps = {
       searchPrincipals: jest.fn(async () => localResults),
@@ -262,11 +270,17 @@ describe('createPrincipalSearch', () => {
       ),
       entraIdPrincipalFeatureEnabled: jest.fn(() => entraEnabled),
       searchEntraIdPrincipals: jest.fn(async () => entraResults),
+      findVisibleGroupSourceIds: jest.fn(async () => new Set(visibleIds)),
+      hasCapability: jest.fn(async () => canReadGroups),
     };
     const req = {
       query,
       headers: { authorization },
-      user: { id: 'user123', role: SystemRoles.USER, openidId: 'oid-1' },
+      user: { id: 'user123', role, openidId: 'oid-1' },
+      config:
+        groupsVisibleByDefault === undefined
+          ? undefined
+          : { interfaceConfig: { peoplePicker: { groupsVisibleByDefault } } },
       principalSearchTypes: types,
     } as PrincipalSearchRequest;
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
@@ -307,7 +321,13 @@ describe('createPrincipalSearch', () => {
     const test = setupSearch({ query: { q: '  [invalid  ', limit }, types: [USER] });
     await test.run();
 
-    expect(test.deps.searchPrincipals).toHaveBeenCalledWith('[invalid', expected, [USER]);
+    expect(test.deps.searchPrincipals).toHaveBeenCalledWith(
+      '[invalid',
+      expected,
+      [USER],
+      undefined,
+      undefined,
+    );
     expect(test.res.status).toHaveBeenCalledWith(200);
     expect(test.res.json).toHaveBeenCalledWith(
       expect.objectContaining({ query: '[invalid', limit: expected }),
@@ -318,7 +338,9 @@ describe('createPrincipalSearch', () => {
     const test = setupSearch({ query: { q: 'alice', type: USER, types: USER }, types: [GROUP] });
     await test.run();
 
-    expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, [GROUP]);
+    expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, [GROUP], undefined, {
+      fallback: true,
+    });
     expect(test.res.json).toHaveBeenCalledWith(expect.objectContaining({ types: [GROUP] }));
   });
 
@@ -326,7 +348,7 @@ describe('createPrincipalSearch', () => {
     const test = setupSearch({ query: { q: 'alice', types: USER }, entraEnabled: true });
     await test.run();
 
-    expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, []);
+    expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, [], undefined, undefined);
     expect(test.deps.searchEntraIdPrincipals).not.toHaveBeenCalled();
     expect(test.res.status).toHaveBeenCalledWith(200);
   });
@@ -350,7 +372,7 @@ describe('createPrincipalSearch', () => {
         'oid-1',
         'alice',
         graphType,
-        19,
+        types.includes(GROUP) ? 50 : 19,
       );
     } else {
       expect(test.deps.searchEntraIdPrincipals).not.toHaveBeenCalled();
@@ -448,14 +470,138 @@ describe('createPrincipalSearch', () => {
         search(test.req, test.res as unknown as Response),
       );
 
-      expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, [GROUP]);
+      expect(test.deps.searchPrincipals).toHaveBeenCalledWith('alice', 20, [GROUP], undefined, {
+        fallback: true,
+      });
       expect(test.deps.searchEntraIdPrincipals).toHaveBeenCalledWith(
         'token',
         'oid-1',
         'alice',
         'groups',
-        20,
+        50,
       );
     },
   );
+
+  describe('group visibility', () => {
+    const hidden = principal({
+      type: GROUP,
+      name: 'Hidden',
+      idOnTheSource: 'hidden-1',
+      source: 'entra',
+    });
+    const shown = principal({
+      type: GROUP,
+      name: 'Shown',
+      idOnTheSource: 'shown-1',
+      source: 'entra',
+    });
+    const person = principal({ name: 'Alice Entra', idOnTheSource: 'user-1', source: 'entra' });
+    const resultsOf = (test: ReturnType<typeof setupSearch>) =>
+      test.res.json.mock.calls[0][0].results;
+
+    it.each([
+      [undefined, true],
+      [true, true],
+      [false, false],
+    ])('limits both searches with the configured default %s', async (setting, fallback) => {
+      const test = setupSearch({
+        types: [USER, GROUP],
+        entraEnabled: true,
+        entraResults: [hidden, shown, person],
+        visibleIds: ['shown-1'],
+        groupsVisibleByDefault: setting,
+      });
+      await test.run();
+
+      expect(test.deps.searchPrincipals).toHaveBeenCalledWith(
+        'alice',
+        20,
+        [USER, GROUP],
+        undefined,
+        { fallback },
+      );
+      expect(test.deps.findVisibleGroupSourceIds).toHaveBeenCalledWith(['hidden-1', 'shown-1'], {
+        fallback,
+      });
+      expect(resultsOf(test)).toEqual([person, shown]);
+    });
+
+    it.each([
+      ['a literal admin', { role: SystemRoles.ADMIN }],
+      ['a user who can read groups', { canReadGroups: true }],
+    ])('shows every group to %s', async (_case, overrides) => {
+      const test = setupSearch({
+        types: [GROUP],
+        entraEnabled: true,
+        entraResults: [hidden, shown],
+        groupsVisibleByDefault: false,
+        ...overrides,
+      });
+      await test.run();
+
+      expect(test.deps.findVisibleGroupSourceIds).not.toHaveBeenCalled();
+      expect(resultsOf(test)).toEqual([hidden, shown]);
+    });
+
+    it('checks the read:groups capability with the full caller identity', async () => {
+      const test = setupSearch({ types: [GROUP] });
+      Object.assign(test.req.user ?? {}, { tenantId: 'tenant-1', idOnTheSource: 'entra-oid' });
+      await test.run();
+
+      expect(test.deps.hasCapability).toHaveBeenCalledWith(
+        {
+          id: 'user123',
+          role: SystemRoles.USER,
+          tenantId: 'tenant-1',
+          idOnTheSource: 'entra-oid',
+        },
+        SystemCapabilities.READ_GROUPS,
+      );
+    });
+
+    it('skips the capability check when the search covers no groups', async () => {
+      const test = setupSearch({ types: [USER, ROLE], entraEnabled: true });
+      await test.run();
+
+      expect(test.deps.hasCapability).not.toHaveBeenCalled();
+      expect(test.deps.findVisibleGroupSourceIds).not.toHaveBeenCalled();
+    });
+
+    it('fills the open slots with visible groups found past hidden ones', async () => {
+      const crowd = Array.from({ length: 5 }, (_, i) => ({ ...hidden, idOnTheSource: `h-${i}` }));
+      const extra = { ...shown, idOnTheSource: 'shown-2' };
+      const test = setupSearch({
+        query: { q: 'alice', limit: '1' },
+        types: [GROUP],
+        entraEnabled: true,
+        entraResults: [...crowd, shown, extra],
+        visibleIds: ['shown-1', 'shown-2'],
+      });
+      await test.run();
+
+      expect(resultsOf(test)).toEqual([shown]);
+    });
+
+    it('drops every Graph result when the visibility lookup fails', async () => {
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const test = setupSearch({ types: [GROUP], entraEnabled: true, entraResults: [hidden] });
+      test.deps.findVisibleGroupSourceIds.mockRejectedValue(new Error('db down'));
+      await test.run();
+
+      expect(resultsOf(test)).toEqual([]);
+      warnSpy.mockRestore();
+    });
+
+    it('fails the search instead of showing hidden groups when the capability check fails', async () => {
+      const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      const test = setupSearch({ types: [GROUP] });
+      test.deps.hasCapability.mockRejectedValue(new Error('db down'));
+      await test.run();
+
+      expect(test.deps.searchPrincipals).not.toHaveBeenCalled();
+      expect(test.res.status).toHaveBeenCalledWith(500);
+      errorSpy.mockRestore();
+    });
+  });
 });

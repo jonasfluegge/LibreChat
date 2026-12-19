@@ -4,6 +4,7 @@ import { logger, isValidObjectIdString } from '@librechat/data-schemas';
 import type {
   IGroup,
   IUser,
+  AppConfig,
   ConfigRecord,
   CreateGroupRequest,
   UpdateGroupRequest,
@@ -15,6 +16,7 @@ import type { ValidationError } from '~/types/error';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import { cascadeStep, runCascade, invalidatingConfigStore } from './cascade';
+import { areGroupsVisibleByDefault } from '~/acl/search';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
 import { parsePagination } from './pagination';
@@ -46,6 +48,8 @@ export interface AdminGroupsDeps {
     session?: ClientSession,
   ) => Promise<IGroup[]>;
   countGroups: (filter?: GroupListFilter, session?: ClientSession) => Promise<number>;
+  /** Resolves the tenant's base config, which holds the default people picker visibility. */
+  getAppConfig: (options: { tenantId?: string }) => Promise<Pick<AppConfig, 'interfaceConfig'>>;
   findGroupById: (
     groupId: string | Types.ObjectId,
     projection?: Record<string, 0 | 1>,
@@ -126,6 +130,7 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
   const {
     listGroups,
     countGroups,
+    getAppConfig,
     findGroupById,
     createGroup,
     updateGroupFieldsTracked,
@@ -169,11 +174,18 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
         filter.search = search;
       }
       const { limit, offset } = parsePagination(req.query);
-      const [groups, total] = await Promise.all([
+      const [groups, total, config] = await Promise.all([
         listGroups({ ...filter, limit, offset }),
         countGroups(filter),
+        getAppConfig({ tenantId: req.user?.tenantId }),
       ]);
-      return res.status(200).json({ groups, total, limit, offset });
+      return res.status(200).json({
+        groups,
+        total,
+        limit,
+        offset,
+        groupsVisibleByDefault: areGroupsVisibleByDefault(config),
+      });
     } catch (error) {
       logger.error('[adminGroups] listGroups error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to list groups' });
@@ -226,6 +238,12 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
           .status(400)
           .json({ error: `avatar must not exceed ${MAX_AVATAR_LENGTH} characters` });
       }
+      if (
+        body.visibleInPeoplePicker !== undefined &&
+        typeof body.visibleInPeoplePicker !== 'boolean'
+      ) {
+        return res.status(400).json({ error: 'visibleInPeoplePicker must be a boolean' });
+      }
       if (body.idOnTheSource && body.idOnTheSource.length > MAX_EXTERNAL_ID_LENGTH) {
         return res
           .status(400)
@@ -265,6 +283,9 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
         source: body.source || 'local',
         memberIds,
         ...(body.idOnTheSource ? { idOnTheSource: body.idOnTheSource } : {}),
+        ...(body.visibleInPeoplePicker !== undefined
+          ? { visibleInPeoplePicker: body.visibleInPeoplePicker }
+          : {}),
       });
       await emitAudit(req, {
         action: 'group.created',
@@ -328,7 +349,13 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
           .json({ error: `avatar must not exceed ${MAX_AVATAR_LENGTH} characters` });
       }
 
-      const updateData: Partial<Pick<IGroup, 'name' | 'description' | 'email' | 'avatar'>> = {};
+      if (body.visibleInPeoplePicker != null && typeof body.visibleInPeoplePicker !== 'boolean') {
+        return res.status(400).json({ error: 'visibleInPeoplePicker must be a boolean or null' });
+      }
+
+      const updateData: Partial<
+        Pick<IGroup, 'name' | 'description' | 'email' | 'avatar' | 'visibleInPeoplePicker'>
+      > = {};
       if (body.name !== undefined) {
         updateData.name = body.name.trim();
       }
@@ -340,6 +367,9 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
       }
       if (body.avatar !== undefined) {
         updateData.avatar = body.avatar;
+      }
+      if (body.visibleInPeoplePicker !== undefined) {
+        updateData.visibleInPeoplePicker = body.visibleInPeoplePicker;
       }
 
       if (Object.keys(updateData).length === 0) {

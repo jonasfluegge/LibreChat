@@ -7,6 +7,7 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
   getTenantId: mockGetTenantId,
   SYSTEM_TENANT_ID: '__SYSTEM__',
+  SystemCapabilities: { READ_GROUPS: 'read:groups' },
 }));
 
 const { AccessRoleIds, ResourceType, PrincipalType, SystemRoles, PermissionTypes, Permissions } =
@@ -64,6 +65,10 @@ jest.mock('~/models', () => ({
   removeAgentFromUserFavorites: (...args) => mockRemoveAgentFromUserFavorites(...args),
   getAgent: jest.fn(),
   recordAuditEntry: (...args) => mockRecordAuditEntry(...args),
+}));
+
+jest.mock('~/server/middleware/roles/capabilities', () => ({
+  hasCapability: jest.fn(async () => false),
 }));
 
 jest.mock('~/server/services/GraphApiService', () => ({
@@ -127,7 +132,13 @@ describe('PermissionsController', () => {
 
         await checkAccess(req, res, () => searchPrincipals(req, res));
 
-        expect(db.searchPrincipals).toHaveBeenCalledWith('al', 20, [PrincipalType.GROUP]);
+        expect(db.searchPrincipals).toHaveBeenCalledWith(
+          'al',
+          20,
+          [PrincipalType.GROUP],
+          undefined,
+          { fallback: true },
+        );
         expect(res.status).toHaveBeenCalledWith(200);
         expect(res.json).toHaveBeenCalledWith(
           expect.objectContaining({ types: [PrincipalType.GROUP] }),

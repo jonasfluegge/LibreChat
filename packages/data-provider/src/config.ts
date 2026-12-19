@@ -4695,6 +4695,9 @@ export const interfaceSchema = z
         users: z.boolean().optional(),
         groups: z.boolean().optional(),
         roles: z.boolean().optional(),
+        /** Whether the picker offers groups that have no visibility setting of their own to users
+         *  who cannot read groups. Omit for true, which offers every group not hidden by an admin. */
+        groupsVisibleByDefault: z.boolean().optional(),
       })
       .optional(),
     marketplace: z

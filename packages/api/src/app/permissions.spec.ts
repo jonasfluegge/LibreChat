@@ -1898,6 +1898,50 @@ describe('updateInterfacePermissions - permissions', () => {
     });
   });
 
+  it.each([
+    [{ groupsVisibleByDefault: false }, undefined],
+    [
+      { groupsVisibleByDefault: false, groups: true },
+      {
+        [Permissions.VIEW_USERS]: false,
+        [Permissions.VIEW_GROUPS]: true,
+        [Permissions.VIEW_ROLES]: false,
+      },
+    ],
+  ])(
+    'reseeds the people picker role flags for %j only when it names one',
+    async (peoplePicker, expected) => {
+      /** Granted by an admin: the USER role defaults are all false. */
+      const stored = {
+        [PermissionTypes.PEOPLE_PICKER]: {
+          [Permissions.VIEW_USERS]: true,
+          [Permissions.VIEW_GROUPS]: true,
+          [Permissions.VIEW_ROLES]: true,
+        },
+      };
+      mockGetRoleByName.mockResolvedValue({ permissions: stored });
+      const config = { interface: { peoplePicker } };
+      const interfaceConfig = await loadDefaultInterface({
+        config,
+        configDefaults: {
+          interface: { peoplePicker: { users: true, groups: true, roles: true } },
+        } as TConfigDefaults,
+      });
+
+      await updateInterfacePermissions({
+        appConfig: { config, interfaceConfig } as unknown as AppConfig,
+        getRoleByName: mockGetRoleByName,
+        updateAccessPermissions: mockUpdateAccessPermissions,
+        markRoleMigration: mockMarkRoleMigration,
+      });
+
+      const userCall = mockUpdateAccessPermissions.mock.calls.find(
+        ([role]) => role === SystemRoles.USER,
+      );
+      expect(userCall?.[1][PermissionTypes.PEOPLE_PICKER]).toEqual(expected);
+    },
+  );
+
   it('should leave all existing permissions unchanged when nothing is configured', async () => {
     // Mock existing permissions with values that differ from defaults
     // SHARE/SHARE_PUBLIC included as they would be in a post-#11283 DB document

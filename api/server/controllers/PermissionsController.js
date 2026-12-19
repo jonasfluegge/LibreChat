@@ -28,6 +28,7 @@ const {
   searchEntraIdPrincipals,
 } = require('~/server/services/GraphApiService');
 const db = require('~/models');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
 
 const matchesCurrentTenant = (principal, tenantId) => {
@@ -392,6 +393,8 @@ const getUserEffectivePermissions = async (req, res) => {
  */
 const searchPrincipals = createPrincipalSearch({
   searchPrincipals: db.searchPrincipals,
+  findVisibleGroupSourceIds: db.findVisibleGroupSourceIds,
+  hasCapability,
   calculateRelevanceScore: db.calculateRelevanceScore,
   sortPrincipalsByRelevance: db.sortPrincipalsByRelevance,
   entraIdPrincipalFeatureEnabled,

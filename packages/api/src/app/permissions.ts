@@ -65,8 +65,13 @@ function hasExplicitConfig(
       return interfaceConfig?.runCode !== undefined;
     case PermissionTypes.WEB_SEARCH:
       return interfaceConfig?.webSearch !== undefined;
-    case PermissionTypes.PEOPLE_PICKER:
-      return interfaceConfig?.peoplePicker !== undefined;
+    case PermissionTypes.PEOPLE_PICKER: {
+      /** `groupsVisibleByDefault` is a runtime setting: on its own it must not reseed the role flags. */
+      const picker = interfaceConfig?.peoplePicker;
+      return (
+        picker?.users !== undefined || picker?.groups !== undefined || picker?.roles !== undefined
+      );
+    }
     case PermissionTypes.MARKETPLACE:
       return interfaceConfig?.marketplace !== undefined;
     case PermissionTypes.FILE_SEARCH:

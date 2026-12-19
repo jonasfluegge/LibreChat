@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import { Permissions, SystemRoles, PrincipalType, PermissionTypes } from 'librechat-data-provider';
 import type {
   TUser,
@@ -6,7 +6,9 @@ import type {
   TPrincipalSearchResponse,
   TPrincipalSearchResult,
 } from 'librechat-data-provider';
+import type { AppConfig, GroupVisibility } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { HasCapabilityFn } from '~/middleware/capabilities';
 
 export type SearchablePrincipalType = PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE;
 
@@ -14,10 +16,13 @@ export type EntraPrincipalSearchType = 'all' | 'users' | 'groups';
 
 export type PrincipalSearchUser = Partial<Pick<TUser, 'id' | 'role' | 'provider'>> & {
   openidId?: string;
+  tenantId?: string;
+  idOnTheSource?: string | null;
 };
 
 export type PrincipalSearchRequest = Pick<Request, 'query' | 'headers'> & {
   user?: PrincipalSearchUser;
+  config?: Pick<AppConfig, 'interfaceConfig'>;
   /** Principal types the caller may search, resolved by the people picker access check. */
   principalSearchTypes?: SearchablePrincipalType[];
 };
@@ -41,7 +46,15 @@ export interface PrincipalSearchDeps {
     query: string,
     limitPerType: number,
     types: SearchablePrincipalType[],
+    session?: undefined,
+    visibility?: GroupVisibility,
   ) => Promise<TPrincipalSearchResult[]>;
+  /** The external group IDs, of those given, that the people picker may offer. */
+  findVisibleGroupSourceIds: (
+    idsOnTheSource: string[],
+    visibility: GroupVisibility,
+  ) => Promise<Set<string>>;
+  hasCapability: HasCapabilityFn;
   calculateRelevanceScore: (item: TPrincipalSearchResult, query: string) => number;
   sortPrincipalsByRelevance: (results: ScoredPrincipal[]) => ScoredPrincipal[];
   entraIdPrincipalFeatureEnabled: (user?: PrincipalSearchUser) => boolean;
@@ -53,6 +66,8 @@ export interface PrincipalSearchDeps {
     limit: number,
   ) => Promise<TPrincipalSearchResult[]>;
 }
+
+const MAX_SEARCH_LIMIT = 50;
 
 const SEARCHABLE_PRINCIPAL_TYPES: readonly SearchablePrincipalType[] = [
   PrincipalType.USER,
@@ -182,6 +197,62 @@ export function createPeoplePickerAccess({
   };
 }
 
+/** Whether the people picker offers groups that have no visibility setting of their own. */
+export function areGroupsVisibleByDefault(config?: Pick<AppConfig, 'interfaceConfig'>): boolean {
+  return config?.interfaceConfig?.peoplePicker?.groupsVisibleByDefault ?? true;
+}
+
+/**
+ * The group visibility limit for this caller, or `undefined` when the search covers no groups or
+ * the caller may see every group: literal admins and anyone holding `read:groups`.
+ */
+async function getGroupVisibility(
+  { user, config }: PrincipalSearchRequest,
+  types: readonly SearchablePrincipalType[],
+  hasCapability: HasCapabilityFn,
+): Promise<GroupVisibility | undefined> {
+  if (!types.includes(PrincipalType.GROUP) || user?.role === SystemRoles.ADMIN) {
+    return undefined;
+  }
+  const canReadGroups =
+    user?.id != null &&
+    (await hasCapability(
+      {
+        id: user.id,
+        role: user.role ?? '',
+        tenantId: user.tenantId,
+        idOnTheSource: user.idOnTheSource ?? null,
+      },
+      SystemCapabilities.READ_GROUPS,
+    ));
+  if (canReadGroups) {
+    return undefined;
+  }
+  return { fallback: areGroupsVisibleByDefault(config) };
+}
+
+/**
+ * Drops the Graph groups the caller may not be offered. Graph knows nothing of the setting, and a
+ * hidden group is absent from the local results, so deduplicating against those would let it through.
+ */
+async function dropHiddenGroups(
+  principals: TPrincipalSearchResult[],
+  visibility: GroupVisibility,
+  findVisibleGroupSourceIds: PrincipalSearchDeps['findVisibleGroupSourceIds'],
+): Promise<TPrincipalSearchResult[]> {
+  const ids: string[] = [];
+  for (const { type, idOnTheSource } of principals) {
+    if (type === PrincipalType.GROUP && idOnTheSource) {
+      ids.push(idOnTheSource);
+    }
+  }
+  const visible = await findVisibleGroupSourceIds(ids, visibility);
+  return principals.filter(
+    ({ type, idOnTheSource }) =>
+      type !== PrincipalType.GROUP || (idOnTheSource != null && visible.has(idOnTheSource)),
+  );
+}
+
 /** Entra ID principals for the resolved types that the local results do not already hold. */
 async function findEntraPrincipals({
   req,
@@ -189,6 +260,7 @@ async function findEntraPrincipals({
   types,
   remaining,
   localResults,
+  visibility,
   deps,
 }: {
   req: PrincipalSearchRequest;
@@ -196,7 +268,11 @@ async function findEntraPrincipals({
   types: SearchablePrincipalType[];
   remaining: number;
   localResults: TPrincipalSearchResult[];
-  deps: Pick<PrincipalSearchDeps, 'entraIdPrincipalFeatureEnabled' | 'searchEntraIdPrincipals'>;
+  visibility?: GroupVisibility;
+  deps: Pick<
+    PrincipalSearchDeps,
+    'entraIdPrincipalFeatureEnabled' | 'searchEntraIdPrincipals' | 'findVisibleGroupSourceIds'
+  >;
 }): Promise<TPrincipalSearchResult[]> {
   const graphType = getEntraPrincipalSearchType(types);
   if (remaining <= 0 || !graphType || !deps.entraIdPrincipalFeatureEnabled(req.user)) {
@@ -209,13 +285,17 @@ async function findEntraPrincipals({
   }
 
   try {
-    const graphResults = await deps.searchEntraIdPrincipals(
+    /** Hidden groups are dropped after the fetch, so ask for more than the open slots to fill them. */
+    const found = await deps.searchEntraIdPrincipals(
       authHeader.substring(7),
       req.user?.openidId,
       query,
       graphType,
-      remaining,
+      visibility ? MAX_SEARCH_LIMIT : remaining,
     );
+    const graphResults = visibility
+      ? await dropHiddenGroups(found, visibility, deps.findVisibleGroupSourceIds)
+      : found;
 
     const localEmails = new Set<string>();
     const localSourceIds = new Set<string>();
@@ -228,11 +308,13 @@ async function findEntraPrincipals({
       }
     }
 
-    return graphResults.filter(
-      (principal) =>
-        !(principal.email && localEmails.has(principal.email.toLowerCase())) &&
-        !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
-    );
+    return graphResults
+      .filter(
+        (principal) =>
+          !(principal.email && localEmails.has(principal.email.toLowerCase())) &&
+          !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
+      )
+      .slice(0, remaining);
   } catch (error) {
     logger.warn(
       'Graph API search failed, falling back to local results:',
@@ -267,16 +349,25 @@ export function createPrincipalSearch(deps: PrincipalSearchDeps): PrincipalSearc
         return;
       }
 
-      const searchLimit = Math.min(Math.max(1, parseInt(String(limit)) || 10), 50);
+      const searchLimit = Math.min(Math.max(1, parseInt(String(limit)) || 10), MAX_SEARCH_LIMIT);
       const types = req.principalSearchTypes ?? [];
 
-      const localResults = await deps.searchPrincipals(query, searchLimit, types);
+      const visibility = await getGroupVisibility(req, types, deps.hasCapability);
+
+      const localResults = await deps.searchPrincipals(
+        query,
+        searchLimit,
+        types,
+        undefined,
+        visibility,
+      );
       const entraResults = await findEntraPrincipals({
         req,
         query,
         types,
         remaining: searchLimit - localResults.length,
         localResults,
+        visibility,
         deps,
       });
 
