@@ -66,6 +66,7 @@ describe('createAdminGroupsHandlers', () => {
     return {
       listGroups: jest.fn().mockResolvedValue([]),
       countGroups: jest.fn().mockResolvedValue(0),
+      getAppConfig: jest.fn().mockResolvedValue({}),
       findGroupById: jest.fn().mockResolvedValue(null),
       createGroup: jest.fn().mockResolvedValue(mockGroup()),
       updateGroupFieldsTracked: jest
@@ -101,7 +102,28 @@ describe('createAdminGroupsHandlers', () => {
       await handlers.listGroups(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ groups, total: 1, limit: 50, offset: 0 });
+      expect(json).toHaveBeenCalledWith({
+        groups,
+        total: 1,
+        limit: 50,
+        offset: 0,
+        groupsVisibleByDefault: true,
+      });
+    });
+
+    it("reports the default visibility of the tenant's base config", async () => {
+      const deps = createDeps({
+        getAppConfig: jest.fn().mockResolvedValue({
+          interfaceConfig: { peoplePicker: { groupsVisibleByDefault: false } },
+        }),
+      });
+      const { req, res, json } = createReqRes();
+      Object.assign(req, { user: { tenantId: 'tenant-1' } });
+
+      await createAdminGroupsHandlers(deps).listGroups(req, res);
+
+      expect(deps.getAppConfig).toHaveBeenCalledWith({ tenantId: 'tenant-1' });
+      expect(json).toHaveBeenCalledWith(expect.objectContaining({ groupsVisibleByDefault: false }));
     });
 
     it('passes source and search filters with pagination', async () => {

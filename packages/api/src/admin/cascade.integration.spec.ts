@@ -144,6 +144,7 @@ function groupHandlers(overrides: Partial<AdminGroupsDeps>) {
   return createAdminGroupsHandlers({
     listGroups: jest.fn(),
     countGroups: jest.fn(),
+    getAppConfig: jest.fn(),
     findGroupById: methods.findGroupById,
     createGroup: methods.createGroup,
     updateGroupFieldsTracked: methods.updateGroupFieldsTracked,

@@ -197,6 +197,11 @@ export function createPeoplePickerAccess({
   };
 }
 
+/** Whether the people picker offers groups that have no visibility setting of their own. */
+export function areGroupsVisibleByDefault(config?: Pick<AppConfig, 'interfaceConfig'>): boolean {
+  return config?.interfaceConfig?.peoplePicker?.groupsVisibleByDefault ?? true;
+}
+
 /**
  * The group visibility limit for this caller, or `undefined` when the search covers no groups or
  * the caller may see every group: literal admins and anyone holding `read:groups`.
@@ -223,7 +228,7 @@ async function getGroupVisibility(
   if (canReadGroups) {
     return undefined;
   }
-  return { fallback: config?.interfaceConfig?.peoplePicker?.groupsVisibleByDefault ?? true };
+  return { fallback: areGroupsVisibleByDefault(config) };
 }
 
 /**

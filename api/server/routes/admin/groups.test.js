@@ -11,6 +11,8 @@ const mockRequireJwtAuth = jest.fn((req, res, next) => {
   next();
 });
 const mockDb = {
+  listGroups: jest.fn(),
+  countGroups: jest.fn(),
   findGroupById: jest.fn(),
   deleteGroup: jest.fn(),
   deleteConfig: jest.fn(),
@@ -27,6 +29,9 @@ jest.mock('~/server/middleware/roles/capabilities', () => ({
 }));
 
 jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    interfaceConfig: { peoplePicker: { groupsVisibleByDefault: false } },
+  })),
   invalidateConfigCaches: jest.fn(async () => undefined),
 }));
 
@@ -52,6 +57,19 @@ describe('admin group routes', () => {
     mockDb.deleteGroup.mockResolvedValue(group);
     mockDb.deleteAclEntries.mockResolvedValue({ deletedCount: 0 });
     mockDb.findConfigByPrincipal.mockResolvedValue(null);
+  });
+
+  it('lists groups with the configured default visibility', async () => {
+    const groups = [{ _id: GROUP_ID, name: 'Support', visibleInPeoplePicker: true }];
+    mockDb.listGroups.mockResolvedValue(groups);
+    mockDb.countGroups.mockResolvedValue(1);
+
+    const response = await request(app)
+      .get('/api/admin/groups')
+      .set('authorization', 'Bearer admin')
+      .expect(200);
+
+    expect(response.body).toMatchObject({ groups, total: 1, groupsVisibleByDefault: false });
   });
 
   it("clears the config caches through the Config service when a deletion removes the group's profile", async () => {

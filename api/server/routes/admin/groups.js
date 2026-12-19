@@ -2,7 +2,7 @@ const express = require('express');
 const { isAuditFailClosed, createAdminGroupsHandlers } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
-const { invalidateConfigCaches } = require('~/server/services/Config');
+const { getAppConfig, invalidateConfigCaches } = require('~/server/services/Config');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -15,6 +15,7 @@ const requireManageGroups = requireCapability(SystemCapabilities.MANAGE_GROUPS);
 const handlers = createAdminGroupsHandlers({
   listGroups: db.listGroups,
   countGroups: db.countGroups,
+  getAppConfig,
   findGroupById: db.findGroupById,
   createGroup: db.createGroup,
   updateGroupFieldsTracked: db.updateGroupFieldsTracked,

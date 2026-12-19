@@ -4,6 +4,7 @@ import { logger, isValidObjectIdString } from '@librechat/data-schemas';
 import type {
   IGroup,
   IUser,
+  AppConfig,
   ConfigRecord,
   CreateGroupRequest,
   UpdateGroupRequest,
@@ -15,6 +16,7 @@ import type { ValidationError } from '~/types/error';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import { cascadeStep, runCascade, invalidatingConfigStore } from './cascade';
+import { areGroupsVisibleByDefault } from '~/acl/search';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
 import { parsePagination } from './pagination';
@@ -46,6 +48,8 @@ export interface AdminGroupsDeps {
     session?: ClientSession,
   ) => Promise<IGroup[]>;
   countGroups: (filter?: GroupListFilter, session?: ClientSession) => Promise<number>;
+  /** Resolves the tenant's base config, which holds the default people picker visibility. */
+  getAppConfig: (options: { tenantId?: string }) => Promise<Pick<AppConfig, 'interfaceConfig'>>;
   findGroupById: (
     groupId: string | Types.ObjectId,
     projection?: Record<string, 0 | 1>,
@@ -126,6 +130,7 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
   const {
     listGroups,
     countGroups,
+    getAppConfig,
     findGroupById,
     createGroup,
     updateGroupFieldsTracked,
@@ -169,11 +174,18 @@ export function createAdminGroupsHandlers(deps: AdminGroupsDeps): {
         filter.search = search;
       }
       const { limit, offset } = parsePagination(req.query);
-      const [groups, total] = await Promise.all([
+      const [groups, total, config] = await Promise.all([
         listGroups({ ...filter, limit, offset }),
         countGroups(filter),
+        getAppConfig({ tenantId: req.user?.tenantId }),
       ]);
-      return res.status(200).json({ groups, total, limit, offset });
+      return res.status(200).json({
+        groups,
+        total,
+        limit,
+        offset,
+        groupsVisibleByDefault: areGroupsVisibleByDefault(config),
+      });
     } catch (error) {
       logger.error('[adminGroups] listGroups error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to list groups' });
