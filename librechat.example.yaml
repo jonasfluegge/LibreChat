@@ -501,6 +501,11 @@ interface:
     users: true
     groups: true
     roles: true
+    # Whether the picker offers groups that have no visibility setting of their own, including
+    # Entra ID groups found only through Microsoft Graph. Set false to hide them until an admin
+    # makes a group visible. Admins and users who can read groups always see every group.
+    # Membership sync and existing shares are unaffected. Default: true.
+    # groupsVisibleByDefault: true
   marketplace:
     use: false
   fileCitations: true

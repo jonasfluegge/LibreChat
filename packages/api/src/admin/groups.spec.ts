@@ -496,6 +496,69 @@ describe('createAdminGroupsHandlers', () => {
     });
   });
 
+  describe('people picker visibility', () => {
+    it.each([true, false, null])('updates the setting to %s', async (visibleInPeoplePicker) => {
+      const group = mockGroup({ visibleInPeoplePicker });
+      const deps = createDeps({
+        updateGroupFieldsTracked: jest
+          .fn()
+          .mockResolvedValue({ group, changed: true, changedFields: ['visibleInPeoplePicker'] }),
+      });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validId },
+        body: { visibleInPeoplePicker },
+      });
+
+      await createAdminGroupsHandlers(deps).updateGroup(req, res);
+
+      expect(deps.updateGroupFieldsTracked).toHaveBeenCalledWith(validId, {
+        visibleInPeoplePicker,
+      });
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ group });
+    });
+
+    it.each(['false', 0, {}])('rejects the update value %j', async (visibleInPeoplePicker) => {
+      const deps = createDeps();
+      const { req, res, status, json } = createReqRes({
+        params: { id: validId },
+        body: { visibleInPeoplePicker },
+      });
+
+      await createAdminGroupsHandlers(deps).updateGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: 'visibleInPeoplePicker must be a boolean or null',
+      });
+      expect(deps.updateGroupFieldsTracked).not.toHaveBeenCalled();
+    });
+
+    it('creates a group with the setting', async () => {
+      const deps = createDeps();
+      const { req, res, status } = createReqRes({
+        body: { name: 'Ops', visibleInPeoplePicker: false },
+      });
+
+      await createAdminGroupsHandlers(deps).createGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(201);
+      expect(deps.createGroup).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Ops', visibleInPeoplePicker: false }),
+      );
+    });
+
+    it.each(['true', null])('rejects the create value %j', async (visibleInPeoplePicker) => {
+      const deps = createDeps();
+      const { req, res, status } = createReqRes({ body: { name: 'Ops', visibleInPeoplePicker } });
+
+      await createAdminGroupsHandlers(deps).createGroup(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.createGroup).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateGroup', () => {
     it('updates group and returns 200', async () => {
       const group = mockGroup({ name: 'Updated' });

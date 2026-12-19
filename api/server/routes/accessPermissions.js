@@ -50,7 +50,7 @@ router.use(uaParser);
  * GET /api/permissions/search-principals
  * Search for users and groups to grant permissions
  */
-router.get('/search-principals', checkPeoplePickerAccess, searchPrincipals);
+router.get('/search-principals', checkPeoplePickerAccess, configMiddleware, searchPrincipals);
 
 /**
  * GET /api/permissions/{resourceType}/roles

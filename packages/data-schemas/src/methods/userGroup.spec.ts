@@ -1463,6 +1463,98 @@ describe('userGroup methods', () => {
     });
   });
 
+  describe('people picker visibility', () => {
+    const entra = (name: string, id: string, visibleInPeoplePicker?: boolean | null) => ({
+      name,
+      source: 'entra' as const,
+      idOnTheSource: id,
+      ...(visibleInPeoplePicker === undefined ? {} : { visibleInPeoplePicker }),
+    });
+
+    beforeEach(async () => {
+      await Group.create([
+        entra('Team Shown', 'shown', true),
+        entra('Team Hidden', 'hidden', false),
+        entra('Team Unset', 'unset'),
+        entra('Team Cleared', 'cleared', null),
+      ]);
+    });
+
+    it.each([
+      [undefined, ['cleared', 'hidden', 'shown', 'unset']],
+      [{ fallback: true }, ['cleared', 'shown', 'unset']],
+      [{ fallback: false }, ['shown']],
+    ])('searches groups with visibility %j', async (visibility, expected) => {
+      const results = await methods.searchPrincipals(
+        'team',
+        10,
+        [PrincipalType.GROUP],
+        undefined,
+        visibility,
+      );
+      expect(results.map((group) => group.idOnTheSource).sort()).toEqual(expected);
+    });
+
+    it('applies the limit to visible groups only, exact matches included', async () => {
+      const visibility = { fallback: false };
+      const limited = await methods.searchPrincipals(
+        'team',
+        1,
+        [PrincipalType.GROUP],
+        undefined,
+        visibility,
+      );
+      expect(limited.map((group) => group.idOnTheSource)).toEqual(['shown']);
+
+      const exact = await methods.searchPrincipals(
+        'Team Hidden',
+        10,
+        [PrincipalType.GROUP],
+        undefined,
+        visibility,
+      );
+      expect(exact).toEqual([]);
+    });
+
+    it.each([
+      [true, ['cleared', 'shown', 'unknown', 'unset']],
+      [false, ['shown']],
+    ])('resolves external ids with fallback %s', async (fallback, expected) => {
+      const ids = ['shown', 'hidden', 'unset', 'cleared', 'unknown'];
+      const visible = await methods.findVisibleGroupSourceIds(ids, { fallback });
+      expect([...visible].sort()).toEqual(expected);
+    });
+
+    it('resolves no ids without a query', async () => {
+      const find = jest.spyOn(Group, 'find');
+      expect(await methods.findVisibleGroupSourceIds([], { fallback: true })).toEqual(new Set());
+      expect(find).not.toHaveBeenCalled();
+      find.mockRestore();
+    });
+
+    it('reports a change only when the setting changes', async () => {
+      const group = await Group.findOne({ idOnTheSource: 'unset' });
+      const id = group!._id;
+      const set = (visibleInPeoplePicker: boolean | null) =>
+        methods.updateGroupFieldsTracked(id, { visibleInPeoplePicker });
+
+      expect(await set(null)).toMatchObject({ changed: false });
+      expect(await set(false)).toMatchObject({
+        changed: true,
+        changedFields: ['visibleInPeoplePicker'],
+        group: { visibleInPeoplePicker: false },
+      });
+      expect(await set(false)).toMatchObject({ changed: false });
+      expect(await set(null)).toMatchObject({ changed: true });
+    });
+
+    it('keeps the setting when a login syncs the group again', async () => {
+      await methods.upsertGroupByExternalId('hidden', 'entra', { name: 'Team Hidden Renamed' });
+      const group = await Group.findOne({ idOnTheSource: 'hidden' }).lean();
+      expect(group).toMatchObject({ name: 'Team Hidden Renamed', visibleInPeoplePicker: false });
+    });
+  });
+
   describe('searchPrincipals', () => {
     beforeEach(async () => {
       await User.create([
